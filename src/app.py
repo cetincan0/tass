@@ -1,5 +1,4 @@
 import json
-import sys
 import time
 import uuid
 from datetime import datetime
@@ -16,7 +15,7 @@ from src.constants import (
     SYSTEM_PROMPT,
     console,
 )
-from src.conversation import ConversationManager
+from src.conversation import ConversationManager, first_user_message
 from src.llm_client import LLMClient
 from src.tools import (
     EDIT_FILE_TOOL,
@@ -88,6 +87,7 @@ class TassApp:
         self.context_tokens = 0
         self.conversation_manager = ConversationManager()
         self.conversation_id: str | None = None
+        self.first_message: str | None = None
         self.TOOLS_MAP = {
             "execute": execute,
             "read_file": read_file,
@@ -120,12 +120,17 @@ class TassApp:
         console.print()
 
     def _save_conversation(self):
+        if self.first_message is None:
+            self.first_message = first_user_message(self.messages)
+        if not self.first_message:
+            return
         if self.conversation_id is None:
             self.conversation_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         self.conversation_manager.save(
             self.conversation_id,
             self.messages,
             str(CWD_PATH),
+            self.first_message,
         )
 
     def _graceful_exit(self):
@@ -140,7 +145,8 @@ class TassApp:
                 *(m for m in messages if m["role"] != "system")]
 
     def _select_conversation(self) -> list[dict]:
-        conversations = self.conversation_manager.list_conversations()
+        conversations = self.conversation_manager.list_conversations(str(CWD_PATH))
+        self.first_message = None
 
         if not conversations:
             console.print("[dim]No saved conversations found. Starting fresh.[/dim]")
@@ -162,10 +168,11 @@ class TassApp:
                 idx = int(choice) - 1
                 if 0 <= idx < len(conversations):
                     cid = conversations[idx]["id"]
-                    msgs = self.conversation_manager.load(cid)
-                    if msgs is not None:
+                    data = self.conversation_manager.load(cid)
+                    if data is not None:
                         self.conversation_id = cid
-                        msgs = self._with_current_system(msgs)
+                        self.first_message = data.get("first_message") or first_user_message(data["messages"])
+                        msgs = self._with_current_system(data["messages"])
                         self._display_history(msgs)
                         return msgs
             console.print("[red]Invalid choice.[/red]")
@@ -431,7 +438,8 @@ class TassApp:
         elif conversation_id:
             loaded = self.conversation_manager.load(conversation_id)
             if loaded is not None:
-                self.messages = self._with_current_system(loaded)
+                self.messages = self._with_current_system(loaded["messages"])
+                self.first_message = loaded.get("first_message") or first_user_message(loaded["messages"])
                 self.conversation_id = conversation_id
                 self._display_history()
             else:
@@ -440,6 +448,7 @@ class TassApp:
 
         if initial_input:
             self.messages.append({"role": "user", "content": initial_input})
+            self.first_message = initial_input
             while True:
                 try:
                     finished = self.call_llm()
@@ -486,6 +495,8 @@ class TassApp:
                 break
 
             self.messages.append({"role": "user", "content": user_input})
+            if self.first_message is None:
+                self.first_message = user_input
             while True:
                 try:
                     finished = self.call_llm()
