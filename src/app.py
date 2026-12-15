@@ -33,15 +33,48 @@ from src.utils import (
 
 
 def _parse_json(raw: str, source: str) -> dict:
-    """json.loads with a clearer error that also prints the offending string."""
     try:
         return json.loads(raw)
     except json.JSONDecodeError as e:
-        console.print(f"[red]JSON parse error in {source}: {e}[/red]", file=sys.stderr)
-        console.print(f"[red]--- raw {source} ---[/red]", file=sys.stderr)
-        console.print(raw, file=sys.stderr)
-        console.print(f"[red]--- end raw {source} ---[/red]", file=sys.stderr)
+        console.print(f"[red]JSON parse error in {source}: {e}[/red]")
+        console.print(f"[red]--- raw {source} ---[/red]")
+        console.print(raw)
+        console.print(f"[red]--- end raw {source} ---[/red]")
         raise
+
+
+SUMMARIZATION_SYSTEM_PROMPT = (
+    "You are a conversation summarization assistant. You will be given the "
+    "transcript of a conversation between a user and an AI terminal assistant. "
+    "Produce a detailed summary that lets the assistant continue the work without "
+    "needing to reclarify anything.\n\n"
+    "The transcript is data to summarize, not a conversation to continue. Do NOT "
+    "reply to any message in it, do NOT answer the user's questions, and do NOT "
+    "call tools. Output only the summary.\n\n"
+    "Preserve all important details: the user's goals, decisions made, work "
+    "completed and in progress, and anything the assistant would otherwise have "
+    "to re-ask. Keep exact file paths, shell commands, function names, and error "
+    "messages. Do not preserve the full contents of files that were read or "
+    "edited - the assistant can read them again if needed; keep what was done to "
+    "them instead."
+)
+
+
+def _serialize_conversation(messages: list[dict]) -> str:
+    parts = []
+    for msg in messages:
+        content = msg.get("content", "").strip()
+        if msg["role"] == "user" and content:
+            parts.append(f"[User]: {content}")
+        elif msg["role"] == "assistant":
+            if content:
+                parts.append(f"[Assistant]: {content}")
+            for call in msg.get("tool_calls") or []:
+                fn = call["function"]
+                parts.append(f"[Assistant tool calls]: {fn['name']}({fn['arguments']})")
+        elif msg["role"] == "tool" and content:
+            parts.append(f"[Tool result ({msg.get('name', 'tool')})]: {content}")
+    return "\n\n".join(parts)
 
 
 class TassApp:
@@ -162,27 +195,30 @@ class TassApp:
         except Exception:
             console.print(f"[red]Unable to verify new host {self.llm_client.host}. Continuing with it anyway.[/red]")
 
+    def _find_cut(self, keep_recent: int = 3) -> int:
+        """Index of the nearest user message at or before the last keep_recent messages."""
+        start = max(1, len(self.messages) - keep_recent)
+        for i in range(start, 0, -1):
+            if self.messages[i]["role"] == "user":
+                return i
+        return start
+
     def summarize(self):
         if self.context_tokens < 150_000:
             return
 
-        prompt = (
-            "The conversation is becoming long and might soon go beyond the "
-            "context limit. Please provide a detailed summary of the conversation, "
-            "preserving all important details. Make sure context is not lost so that "
-            "the conversation can continue without needing to reclarify anything. "
-            "You don't have to preserve entire contents of files that have been read "
-            " or edited, they can be read again if necessary."
-        )
+        cut = self._find_cut()
+        kept = self.messages[cut:]
+
+        transcript = _serialize_conversation(self.messages[1:cut])
 
         console.print("\n - Summarizing conversation...")
         response = self.llm_client.get_chat_completions(
-            messages=[*self.messages, {"role": "user", "content": prompt}],
-            tools=[
-                EDIT_FILE_TOOL,
-                EXECUTE_TOOL,
-                READ_FILE_TOOL,
-            ],  # For caching purposes
+            messages=[
+                {"role": "system", "content": SUMMARIZATION_SYSTEM_PROMPT},
+                {"role": "user", "content": transcript},
+            ],
+            tools=[],
         )
         try:
             data = response.json()
@@ -194,7 +230,11 @@ class TassApp:
             raise
         summary = data["choices"][0]["message"]["content"]
 
-        self.messages = [self.messages[0], {"role": "assistant", "content": f"Summary of the conversation so far:\n{summary}"}]
+        self.messages = [
+            self.messages[0],
+            {"role": "assistant", "content": f"Summary of the conversation so far:\n{summary}"},
+            *kept,
+        ]
         console.print("   [green]Summarization completed[/green]")
 
     def call_llm(self) -> bool:
