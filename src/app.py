@@ -210,14 +210,17 @@ class TassApp:
                 return i
         return start
 
-    def summarize(self):
-        if self.context_tokens < 150_000:
+    def summarize(self, force: bool = False):
+        if not force and self.context_tokens < 150_000:
             return
 
         cut = self._find_cut()
         kept = self.messages[cut:]
 
         transcript = _serialize_conversation(self.messages[1:cut])
+        if not transcript:
+            console.print("[dim]Nothing to compact.[/dim]")
+            return
 
         console.print("\n - Summarizing conversation...")
         response = self.llm_client.get_chat_completions(
@@ -267,12 +270,11 @@ class TassApp:
             groups = []
 
             if reasoning_content:
-                last_three_lines = "\n".join(reasoning_content.rstrip().split("\n")[-3:])
                 groups.append(Text(""))
                 groups.append(
                     Panel(
                         Text(
-                            last_three_lines,
+                            reasoning_content.rstrip(),
                             style="grey50",
                         ),
                         title="Thought process",
@@ -493,6 +495,11 @@ class TassApp:
             if user_input.lower().strip() == "exit":
                 self._graceful_exit()
                 break
+
+            if user_input.strip() == "/compact":
+                self.summarize(force=True)
+                self._save_conversation()
+                continue
 
             self.messages.append({"role": "user", "content": user_input})
             if self.first_message is None:
