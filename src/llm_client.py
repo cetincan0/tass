@@ -39,9 +39,6 @@ class LLMClient:
             "messages": messages,
             "tools": tools,
             "stream": stream,
-            "chat_template_kwargs": {
-                "reasoning_effort": "medium",
-            },
         }
         if stream:
             payload["stream_options"] = {"include_usage": True}
